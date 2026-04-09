@@ -31,7 +31,7 @@
           <div class="service-info">
             <ComputerDesktopIcon class="avatar" />
             <div class="info">
-              <h3>小杰</h3>
+              <h3>小刘</h3>
               <p>智能客服</p>
             </div>
           </div>
