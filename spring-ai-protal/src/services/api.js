@@ -77,7 +77,7 @@ export const chatAPI = {
     return true
   },
 
-  // 发送游戏消息
+  // 发送面试消息
   async sendGameMessage(prompt, chatId) {
     try {
       const response = await fetch(`${BASE_URL}/ai/game?prompt=${encodeURIComponent(prompt)}&chatId=${chatId}`, {
@@ -113,6 +113,52 @@ export const chatAPI = {
     }
   },
 
+  // 查询 PDF 入库进度
+  async getIngestProgress(taskId) {
+    try {
+      const response = await fetch(`${BASE_URL}/ai/pdf/ingest/${taskId}`)
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`)
+      }
+      return response.json()
+    } catch (error) {
+      console.error('API Error:', error)
+      throw error
+    }
+  },
+
+  // 取消 PDF 入库任务
+  async cancelIngest(taskId) {
+    try {
+      const response = await fetch(`${BASE_URL}/ai/pdf/ingest/${taskId}`, {
+        method: 'DELETE'
+      })
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`)
+      }
+      return true
+    } catch (error) {
+      console.error('API Error:', error)
+      throw error
+    }
+  },
+
+  // 删除 PDF 对话（含文件与消息）
+  async deletePdf(chatId) {
+    try {
+      const response = await fetch(`${BASE_URL}/ai/pdf/${chatId}`, {
+        method: 'DELETE'
+      })
+      if (!response.ok) {
+        throw new Error(`HTTP error! status: ${response.status}`)
+      }
+      return true
+    } catch (error) {
+      console.error('API Error:', error)
+      throw error
+    }
+  },
+
   // 发送 PDF 问答消息
   async sendPdfMessage(prompt, chatId) {
     try {
@@ -133,4 +179,141 @@ export const chatAPI = {
       throw error
     }
   }
-} 
+}
+
+// ==================== Agent API ====================
+export const agentAPI = {
+  /** 单 Agent 同步执行：返回完整结果（含执行轨迹 steps） */
+  async execute(prompt, chatId, userId, maxSteps = 15) {
+    try {
+      const params = new URLSearchParams({ prompt, chatId, maxSteps })
+      if (userId) params.append('userId', userId)
+      const response = await fetch(`${BASE_URL}/agent/execute?${params}`, { method: 'POST' })
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
+      return response.json()
+    } catch (error) {
+      console.error('Agent execute error:', error)
+      throw error
+    }
+  },
+
+  /**
+   * 单 Agent 流式执行（SSE named events: step/final/error）
+   */
+  async stream(prompt, chatId, userId, maxSteps = 15) {
+    try {
+      const params = new URLSearchParams({ prompt, chatId, maxSteps })
+      if (userId) params.append('userId', userId)
+      const response = await fetch(`${BASE_URL}/agent/stream?${params}`, { method: 'POST' })
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
+      return response.body.getReader()
+    } catch (error) {
+      console.error('Agent stream error:', error)
+      throw error
+    }
+  },
+
+  /** 多 Agent 协作执行（主管Agent + 子Agent） */
+  async supervisor(prompt, chatId, userId) {
+    try {
+      const params = new URLSearchParams({ prompt, chatId })
+      if (userId) params.append('userId', userId)
+      const response = await fetch(`${BASE_URL}/agent/supervisor?${params}`, { method: 'POST' })
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
+      return response.json()
+    } catch (error) {
+      console.error('Agent supervisor error:', error)
+      throw error
+    }
+  },
+
+  /** 查询某个会话的 Agent 执行历史 */
+  async listTraces(chatId, limit = 20) {
+    try {
+      const response = await fetch(`${BASE_URL}/agent/traces/${chatId}?limit=${limit}`)
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
+      const result = await response.json()
+      return result.data || []
+    } catch (error) {
+      console.error('Agent listTraces error:', error)
+      return []
+    }
+  },
+
+  /** 查询某次 Agent 执行的完整步骤 */
+  async getTraceSteps(traceId) {
+    try {
+      const response = await fetch(`${BASE_URL}/agent/trace/${traceId}`)
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
+      const result = await response.json()
+      return result.data || []
+    } catch (error) {
+      console.error('Agent getTraceSteps error:', error)
+      return []
+    }
+  },
+
+  /** 查询某个会话的 Agent 统计指标 */
+  async getStats(chatId) {
+    try {
+      const response = await fetch(`${BASE_URL}/agent/stats/${chatId}`)
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
+      const result = await response.json()
+      return result.data || {}
+    } catch (error) {
+      console.error('Agent getStats error:', error)
+      return {}
+    }
+  },
+
+  /** 获取用户画像 */
+  async getProfile(userId) {
+    try {
+      const response = await fetch(`${BASE_URL}/agent/memory/profile/${userId}`)
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
+      const result = await response.json()
+      return result.data || {}
+    } catch (error) {
+      console.error('Agent getProfile error:', error)
+      return {}
+    }
+  },
+
+  /** 更新用户画像字段 */
+  async updateProfile(userId, field, value) {
+    try {
+      const params = new URLSearchParams({ field, value })
+      const response = await fetch(`${BASE_URL}/agent/memory/profile/${userId}?${params}`, { method: 'POST' })
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
+      return true
+    } catch (error) {
+      console.error('Agent updateProfile error:', error)
+      return false
+    }
+  },
+
+  /** 获取用户实体记忆 */
+  async getEntities(userId) {
+    try {
+      const response = await fetch(`${BASE_URL}/agent/memory/entities/${userId}`)
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
+      const result = await response.json()
+      return result.data || {}
+    } catch (error) {
+      console.error('Agent getEntities error:', error)
+      return {}
+    }
+  },
+
+  /** 清除用户长期记忆 */
+  async clearMemory(userId) {
+    try {
+      const response = await fetch(`${BASE_URL}/agent/memory/${userId}`, { method: 'DELETE' })
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`)
+      return true
+    } catch (error) {
+      console.error('Agent clearMemory error:', error)
+      return false
+    }
+  }
+}

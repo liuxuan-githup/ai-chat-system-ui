@@ -27,12 +27,28 @@
           >
             <DocumentTextIcon class="icon" />
             <span class="title">{{ chat.title || 'PDF对话' }}</span>
+            <button 
+              class="delete-btn" 
+              title="删除该对话"
+              @click.stop="deletePdfChat(chat.id)"
+            >
+              <TrashIcon class="icon" />
+            </button>
           </div>
         </div>
       </div>
       
       <!-- 主要内容区域 -->
       <div class="chat-main">
+        <!-- 隐藏的文件选择框：上传界面与分栏界面共用，便于入库失败后重新上传 -->
+        <input
+          ref="fileInputRef"
+          type="file"
+          accept=".pdf"
+          @change="handleFileUpload"
+          class="file-input"
+        >
+
         <!-- 未上传文件时显示上传界面 -->
         <div v-if="!currentPdfName" class="upload-welcome">
           <h1 class="main-title">
@@ -60,13 +76,6 @@
               <template v-else>
                 <DocumentArrowUpIcon class="upload-icon" />
                 <p class="upload-text">点击上传，或将PDF拖拽到此处</p>
-                <input 
-                  type="file"
-                  accept=".pdf"
-                  @change="handleFileUpload"
-                  :disabled="isUploading"
-                  class="file-input"
-                >
                 <button 
                   class="upload-button"
                   :class="{ 'uploading': isUploading }"
@@ -99,18 +108,46 @@
               />
             </div>
             
+            <!-- 入库进度提示（异步入库：进度中禁止提问，失败/取消可重新上传） -->
+            <div
+              v-if="ingestStatus && ingestChatId === currentChatId"
+              class="ingest-status"
+              :class="ingestStatus.toLowerCase()"
+            >
+              <div class="ingest-row">
+                <ArrowPathIcon v-if="isIngesting" class="ingest-icon spinning" />
+                <CheckCircleIcon v-else-if="ingestStatus === 'SUCCESS'" class="ingest-icon" />
+                <XCircleIcon v-else class="ingest-icon" />
+                <span class="ingest-text">
+                  {{ ingestStage }}{{ isIngesting ? ` ${ingestPercent}%` : '' }} {{ ingestMessage }}
+                </span>
+                <button v-if="isIngesting" class="ingest-cancel" @click="cancelIngestTask">取消</button>
+                <button
+                  v-else-if="ingestStatus === 'FAILED' || ingestStatus === 'CANCELLED'"
+                  class="ingest-retry"
+                  @click="triggerFileInput"
+                >
+                  重新上传
+                </button>
+              </div>
+              <div v-if="isIngesting" class="ingest-bar">
+                <div class="ingest-bar-inner" :style="{ width: ingestPercent + '%' }"></div>
+              </div>
+            </div>
+
             <div class="input-area">
               <textarea
                 v-model="userInput"
                 @keydown.enter.prevent="sendMessage()"
-                placeholder="请输入您的问题..."
+                :placeholder="isIngesting ? '文档解析入库中，请稍候...' : '请输入您的问题...'"
+                :disabled="isIngesting"
                 rows="1"
                 ref="inputRef"
               ></textarea>
               <button 
                 class="send-button" 
                 @click="sendMessage()"
-                :disabled="isStreaming || !userInput.trim()"
+                :disabled="isStreaming || !userInput.trim() || isIngesting"
               >
                 <PaperAirplaneIcon class="icon" />
               </button>
@@ -123,7 +160,7 @@
 </template>
 
 <script setup>
-import { ref, onMounted, nextTick, watch, onUnmounted } from 'vue'
+import { ref, computed, onMounted, nextTick, watch, onUnmounted } from 'vue'
 import { useDark } from '@vueuse/core'
 import { marked } from 'marked'
 import DOMPurify from 'dompurify'
@@ -134,7 +171,10 @@ import {
   ArrowUpTrayIcon,
   PlusIcon,
   ChevronLeftIcon,
-  ChevronRightIcon
+  ChevronRightIcon,
+  TrashIcon,
+  CheckCircleIcon,
+  XCircleIcon
 } from '@heroicons/vue/24/outline'
 import ChatMessage from '../components/ChatMessage.vue'
 import { chatAPI } from '../services/api'
@@ -154,6 +194,20 @@ const chatHistory = ref([])
 const currentPdfName = ref('')
 const isDragging = ref(false)
 const BASE_URL = 'http://localhost:1111'
+
+// PDF 异步入库状态（后端改异步后：上传返回 taskId，轮询进度，入库完成才能提问）
+const ingestTaskId = ref('')
+const ingestChatId = ref('')      // 入库任务所属对话，避免切换对话后误禁输入
+const ingestStatus = ref('')      // PENDING / RUNNING / SUCCESS / FAILED / CANCELLED
+const ingestPercent = ref(0)
+const ingestStage = ref('')
+const ingestMessage = ref('')
+const ingestPollTimer = ref(null)
+// 入库进行中（此时禁止提问）
+const isIngesting = computed(() =>
+  (ingestStatus.value === 'PENDING' || ingestStatus.value === 'RUNNING') &&
+  ingestChatId.value === currentChatId.value
+)
 
 // 配置 marked
 marked.setOptions({
@@ -227,6 +281,9 @@ const startNewChat = () => {
     // 重置上传状态
     isUploading.value = false
     uploadingFileName.value = ''
+
+    // 重置入库轮询状态
+    resetIngestState()
     
     // 重置输入
     userInput.value = ''
@@ -310,6 +367,229 @@ const loadChatHistory = async () => {
   }
 }
 
+// 删除 PDF 对话
+const deletePdfChat = async (chatId) => {
+  if (!chatId) return
+  if (!window.confirm('确定要删除该 PDF 对话吗？文件和聊天记录将一并删除。')) return
+
+  try {
+    await chatAPI.deletePdf(chatId)
+
+    // 从历史记录中移除
+    const index = chatHistory.value.findIndex(c => c.id === chatId)
+    if (index !== -1) {
+      chatHistory.value.splice(index, 1)
+    }
+
+    // 如果删除的是当前对话，重置界面
+    if (currentChatId.value === chatId) {
+      startNewChat()
+      // 加载剩余的第一条记录
+      if (chatHistory.value.length > 0) {
+        await loadChat(chatHistory.value[0].id)
+      }
+    }
+  } catch (error) {
+    console.error('删除 PDF 对话失败:', error)
+    alert('删除失败，请重试')
+  }
+}
+
+// 停止入库轮询
+const stopIngestPolling = () => {
+  if (ingestPollTimer.value) {
+    clearInterval(ingestPollTimer.value)
+    ingestPollTimer.value = null
+  }
+}
+
+// 重置入库状态
+const resetIngestState = () => {
+  stopIngestPolling()
+  ingestTaskId.value = ''
+  ingestChatId.value = ''
+  ingestStatus.value = ''
+  ingestPercent.value = 0
+  ingestStage.value = ''
+  ingestMessage.value = ''
+}
+
+// 取消入库任务
+const cancelIngestTask = async () => {
+  if (!ingestTaskId.value) return
+  try {
+    await chatAPI.cancelIngest(ingestTaskId.value)
+    stopIngestPolling()
+    ingestStatus.value = 'CANCELLED'
+    ingestMessage.value = '已取消入库，可重新上传'
+  } catch (error) {
+    console.error('取消入库失败:', error)
+    alert('取消失败，请重试')
+  }
+}
+
+// 轮询入库进度（1.5s 一次，最长 5 分钟）
+const startIngestWatch = (taskId) => {
+  return new Promise((resolve) => {
+    resetIngestState()
+    ingestTaskId.value = taskId
+    ingestChatId.value = currentChatId.value
+    ingestStatus.value = 'PENDING'
+    ingestStage.value = '入库中'
+    ingestMessage.value = '已提交入库任务'
+    ingestPercent.value = 0
+
+    const startTime = Date.now()
+    const MAX_DURATION = 5 * 60 * 1000
+
+    const finish = (status, msg) => {
+      stopIngestPolling()
+      ingestStatus.value = status
+      if (msg !== undefined) ingestMessage.value = msg
+      resolve(status)
+    }
+
+    ingestPollTimer.value = setInterval(async () => {
+      try {
+        const res = await chatAPI.getIngestProgress(taskId)
+        if (!res || res.ok !== 1) {
+          finish('FAILED', res?.msg || '查询入库进度失败')
+          return
+        }
+
+        const p = res.data
+        if (!p) {
+          finish('FAILED', '查询入库进度失败')
+          return
+        }
+
+        ingestPercent.value = p.percent || 0
+        ingestStage.value = p.stage || ''
+        ingestMessage.value = p.message || ''
+
+        if (p.status === 'SUCCESS') {
+          ingestPercent.value = 100
+          finish('SUCCESS', '解析完成，可以开始提问了')
+          currentMessages.value.push({
+            role: 'assistant',
+            content: '解析完成，可以开始提问了。',
+            timestamp: new Date(),
+            isMarkdown: true
+          })
+          await scrollToBottom()
+          return
+        }
+        if (p.status === 'FAILED') {
+          finish('FAILED', p.message || '入库失败，请重新上传')
+          return
+        }
+        if (p.status === 'CANCELLED') {
+          finish('CANCELLED', '已取消入库，可重新上传')
+          return
+        }
+
+        // 超时保护
+        if (Date.now() - startTime > MAX_DURATION) {
+          finish('FAILED', '入库超时，请重新上传')
+        }
+      } catch (error) {
+        console.error('查询入库进度失败:', error)
+        finish('FAILED', '查询入库进度失败，请重试')
+      }
+    }, 1500)
+  })
+}
+
+// 上传 PDF 并跟踪异步入库进度
+const uploadPdfFile = async (file) => {
+  console.log('[PDF上传] 选择的文件:', file.name, 'type:', file.type, 'size:', file.size)
+
+  // 检查是否为 PDF 文件（部分来源的文件 type 可能为空，按扩展名兜底判断）
+  const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')
+  if (!isPdf) {
+    alert('请上传 PDF 文件')
+    return
+  }
+
+  isUploading.value = true
+  uploadingFileName.value = file.name
+
+  try {
+    const formData = new FormData()
+    formData.append('file', file)
+
+    // 生成临时 chatId 或使用现有的
+    const uploadChatId = currentChatId.value || `pdf_${Date.now()}`
+
+    const response = await fetch(`${BASE_URL}/ai/pdf/upload/${uploadChatId}`, {
+      method: 'POST',
+      body: formData
+    })
+
+    // 业务失败可能返回 200 + ok:0，也可能是 4xx/5xx
+    let data = null
+    try {
+      data = await response.json()
+    } catch (e) {
+      data = null
+    }
+
+    if (!response.ok || !data || data.ok !== 1) {
+      const msg = (data && data.msg) || ''
+      // 入库队列满：友好提示并允许重试，不提示“服务器错误”
+      if (msg.includes('入库任务过多')) {
+        resetIngestState()
+        ingestStatus.value = 'FAILED'
+        ingestMessage.value = msg
+        alert(msg || '当前入库任务过多，请稍后重试')
+        return
+      }
+      throw new Error(msg || `上传失败: ${response.status}`)
+    }
+
+    // 保存 chatId 与文件信息，立即展示 PDF 预览
+    currentChatId.value = data.chatId || uploadChatId
+    currentPdfName.value = file.name
+    pdfFile.value = file
+
+    // 更新聊天历史
+    const newChat = {
+      id: currentChatId.value,
+      title: `PDF对话: ${file.name.slice(0, 20)}${file.name.length > 20 ? '...' : ''}`
+    }
+    if (!chatHistory.value.some(chat => chat.id === currentChatId.value)) {
+      chatHistory.value = [newChat, ...chatHistory.value]
+    }
+
+    // 重置消息并提示正在入库
+    currentMessages.value = [{
+      role: 'assistant',
+      content: `已上传 PDF 文件: ${file.name}，正在解析入库，请稍候...`,
+      timestamp: new Date(),
+      isMarkdown: true
+    }]
+
+    // 上传响应的 data 为 taskId，轮询入库进度，入库完成后才能提问
+    const taskId = data.data
+    if (taskId) {
+      await startIngestWatch(taskId)
+    } else {
+      // 兼容旧逻辑：没有 taskId 时视为已完成
+      resetIngestState()
+      ingestStatus.value = 'SUCCESS'
+    }
+  } catch (error) {
+    console.error('上传失败:', error)
+    resetIngestState()
+    ingestStatus.value = 'FAILED'
+    ingestMessage.value = error.message || '文件上传失败'
+    alert('文件上传失败，请重试')
+  } finally {
+    isUploading.value = false
+    uploadingFileName.value = ''
+  }
+}
+
 // 处理文件拖放
 const handleDrop = async (event) => {
   event.preventDefault()
@@ -321,70 +601,7 @@ const handleDrop = async (event) => {
   // 获取第一个文件
   const file = files[0]
   
-  // 检查是否为 PDF 文件
-  if (file.type !== 'application/pdf') {
-    alert('请上传 PDF 文件')
-    return
-  }
-  
-  // 设置上传状态和文件名
-  isUploading.value = true
-  uploadingFileName.value = file.name
-  
-  try {
-    // 创建 FormData
-    const formData = new FormData()
-    formData.append('file', file)
-    
-    // 生成临时 chatId 或使用现有的
-    const uploadChatId = currentChatId.value || `pdf_${Date.now()}`
-    
-    // 发送上传请求，修正 API 路径
-    const response = await fetch(`${BASE_URL}/ai/pdf/upload/${uploadChatId}`, {
-      method: 'POST',
-      body: formData
-    })
-    
-    if (!response.ok) {
-      throw new Error(`上传失败: ${response.status}`)
-    }
-    
-    const data = await response.json()
-    
-    // 保存聊天 ID 和文件名
-    currentChatId.value = data.chatId || uploadChatId
-    currentPdfName.value = file.name
-    pdfFile.value = file
-    
-    // 添加到聊天历史
-    const newChat = {
-      id: currentChatId.value,
-      title: `PDF对话: ${file.name.slice(0, 20)}${file.name.length > 20 ? '...' : ''}`
-    }
-    
-    // 更新聊天历史 - 避免重复添加
-    if (!chatHistory.value.some(chat => chat.id === currentChatId.value)) {
-      chatHistory.value = [newChat, ...chatHistory.value]
-    }
-    
-    // 清空消息
-    currentMessages.value = []
-    
-    // 添加系统消息
-    currentMessages.value.push({
-      role: 'assistant',
-      content: `已上传 PDF 文件: ${file.name}。您可以开始提问了。`,
-      timestamp: new Date(),
-      isMarkdown: true
-    })
-    
-  } catch (error) {
-    console.error('上传失败:', error)
-    alert('文件上传失败，请重试')
-  } finally {
-    isUploading.value = false
-    uploadingFileName.value = ''
-  }
+  await uploadPdfFile(file)
 }
 
 // 处理拖拽悬停
@@ -399,9 +616,12 @@ const handleDragLeave = (event) => {
   isDragging.value = false
 }
 
+const fileInputRef = ref(null)
 const triggerFileInput = () => {
-  const fileInput = document.querySelector('.file-input')
-  fileInput.click()
+  console.log('[PDF上传] 触发文件选择')
+  if (fileInputRef.value) {
+    fileInputRef.value.click()
+  }
 }
 
 // 添加上传文件名状态（如果还没有的话）
@@ -409,7 +629,7 @@ const uploadingFileName = ref('')
 
 // 修改 sendMessage 方法
 const sendMessage = async () => {
-  if (!userInput.value.trim() || isStreaming.value) return
+  if (!userInput.value.trim() || isStreaming.value || isIngesting.value) return
   
   // 添加用户消息到聊天记录
   const userMessage = {
@@ -482,79 +702,15 @@ const sendMessage = async () => {
   }
 }
 
-// 同样需要修改文件上传处理函数
+// 处理文件选择上传
 const handleFileUpload = async (event) => {
   const files = event.target.files
   if (files.length === 0) return
-  
-  const file = files[0]
-  
-  // 检查是否为 PDF 文件
-  if (file.type !== 'application/pdf') {
-    alert('请上传 PDF 文件')
-    return
-  }
-  
-  // 设置上传状态和文件名
-  isUploading.value = true
-  uploadingFileName.value = file.name
-  
-  try {
-    // 创建 FormData
-    const formData = new FormData()
-    formData.append('file', file)
-    
-    // 生成临时 chatId 或使用现有的
-    const uploadChatId = currentChatId.value || `pdf_${Date.now()}`
-    
-    // 发送上传请求，修正 API 路径
-    const response = await fetch(`${BASE_URL}/ai/pdf/upload/${uploadChatId}`, {
-      method: 'POST',
-      body: formData
-    })
-    
-    if (!response.ok) {
-      throw new Error(`上传失败: ${response.status}`)
-    }
-    
-    const data = await response.json()
-    
-    // 保存聊天 ID 和文件名
-    currentChatId.value = data.chatId || uploadChatId
-    currentPdfName.value = file.name
-    pdfFile.value = file
-    
-    // 添加到聊天历史
-    const newChat = {
-      id: currentChatId.value,
-      title: `PDF对话: ${file.name.slice(0, 20)}${file.name.length > 20 ? '...' : ''}`
-    }
-    
-    // 更新聊天历史 - 避免重复添加
-    if (!chatHistory.value.some(chat => chat.id === currentChatId.value)) {
-      chatHistory.value = [newChat, ...chatHistory.value]
-    }
-    
-    // 清空消息
-    currentMessages.value = []
-    
-    // 添加系统消息
-    currentMessages.value.push({
-      role: 'assistant',
-      content: `已上传 PDF 文件: ${file.name}。您可以开始提问了。`,
-      timestamp: new Date(),
-      isMarkdown: true
-    })
-    
-  } catch (error) {
-    console.error('上传失败:', error)
-    alert('文件上传失败，请重试')
-  } finally {
-    isUploading.value = false
-    uploadingFileName.value = ''
-    // 清空文件输入，允许重新选择同一文件
-    event.target.value = ''
-  }
+
+  await uploadPdfFile(files[0])
+
+  // 清空文件输入，允许重新选择同一文件
+  event.target.value = ''
 }
 
 // 监听清理事件
@@ -566,6 +722,8 @@ onMounted(() => {
 onUnmounted(() => {
   // 移除事件监听器
   window.removeEventListener('cleanupChatPDF', cleanupResources)
+  // 停止入库轮询，避免组件卸载后仍发起请求
+  stopIngestPolling()
 })
 </script>
 
@@ -573,7 +731,7 @@ onUnmounted(() => {
 .chat-pdf {
   position: fixed;
   top: 64px;
-  left: 0;
+  left: var(--sidebar-width);
   right: 0;
   bottom: 0;
   display: flex;
@@ -715,6 +873,37 @@ onUnmounted(() => {
           white-space: nowrap;
           color: var(--text-color);
         }
+
+        .delete-btn {
+          flex-shrink: 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          width: 1.75rem;
+          height: 1.75rem;
+          border: none;
+          border-radius: 6px;
+          background: transparent;
+          color: var(--text-color);
+          opacity: 0;
+          cursor: pointer;
+          transition: all 0.2s;
+
+          .icon {
+            width: 1rem;
+            height: 1rem;
+          }
+
+          &:hover {
+            background: rgba(220, 38, 38, 0.12);
+            color: #dc2626;
+            opacity: 1;
+          }
+        }
+
+        &:hover .delete-btn {
+          opacity: 0.7;
+        }
       }
     }
   }
@@ -728,6 +917,11 @@ onUnmounted(() => {
     border-radius: 14px;
     overflow: hidden;
     box-shadow: 0 4px 12px rgba(0, 0, 0, 0.04);
+
+    // 隐藏的文件选择框，由“上传PDF”/“重新上传”按钮触发
+    .file-input {
+      display: none;
+    }
 
     .pdf-header {
       flex-shrink: 0;
@@ -771,6 +965,88 @@ onUnmounted(() => {
         }
       }
     }
+
+    .ingest-status {
+      flex-shrink: 0;
+      padding: 0.75rem 2rem;
+      border-top: 1px solid var(--border);
+      background: var(--surface);
+
+      .ingest-row {
+        display: flex;
+        align-items: center;
+        gap: 0.5rem;
+
+        .ingest-icon {
+          width: 1.25rem;
+          height: 1.25rem;
+          flex-shrink: 0;
+        }
+
+        .ingest-text {
+          flex: 1;
+          font-size: 0.875rem;
+          color: var(--text-color);
+        }
+
+        .ingest-cancel,
+        .ingest-retry {
+          flex-shrink: 0;
+          border: 1px solid var(--border);
+          background: transparent;
+          color: inherit;
+          border-radius: 8px;
+          padding: 0.25rem 0.75rem;
+          font-size: 0.8125rem;
+          cursor: pointer;
+          transition: all 0.2s;
+
+          &:hover {
+            border-color: var(--primary);
+            color: var(--primary);
+          }
+        }
+      }
+
+      .ingest-bar {
+        margin-top: 0.5rem;
+        height: 4px;
+        border-radius: 2px;
+        background: var(--border);
+        overflow: hidden;
+
+        .ingest-bar-inner {
+          height: 100%;
+          border-radius: 2px;
+          background: var(--primary);
+          transition: width 0.3s ease;
+        }
+      }
+
+      &.pending .ingest-icon,
+      &.running .ingest-icon {
+        color: var(--primary);
+      }
+
+      &.success .ingest-icon,
+      &.success .ingest-text {
+        color: #16a34a;
+      }
+
+      &.failed .ingest-icon,
+      &.failed .ingest-text {
+        color: #dc2626;
+      }
+
+      &.cancelled .ingest-icon,
+      &.cancelled .ingest-text {
+        color: #999;
+      }
+
+      .spinning {
+        animation: spin 1s linear infinite;
+      }
+    }
     
     .input-area {
       flex-shrink: 0;
@@ -793,6 +1069,11 @@ onUnmounted(() => {
         font-size: 1rem;
         line-height: 1.5;
         max-height: 150px;
+
+        &:disabled {
+          opacity: 0.6;
+          cursor: not-allowed;
+        }
         
         &:focus {
           outline: none;

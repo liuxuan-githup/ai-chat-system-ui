@@ -294,7 +294,7 @@ onMounted(() => {
 .customer-service {
   position: fixed;
   top: 64px;
-  left: 0;
+  left: var(--sidebar-width);
   right: 0;
   bottom: 0;
   display: flex;

@@ -31,6 +31,11 @@ const routes = [
     path: '/game',
     name: 'game',
     component: () => import('../views/GameChat.vue')
+  },
+  {
+    path: '/agent',
+    name: 'AgentChat',
+    component: () => import('../views/AgentChat.vue')
   }
 ]
 

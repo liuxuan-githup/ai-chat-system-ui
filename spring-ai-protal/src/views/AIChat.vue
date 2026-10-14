@@ -19,6 +19,9 @@
           >
             <ChatBubbleLeftRightIcon class="icon" />
             <span class="title">{{ chat.title || '新对话' }}</span>
+            <button class="delete-btn" type="button" title="删除" @click.stop="deleteChat(chat.id)">
+              <TrashIcon class="delete-icon" />
+            </button>
           </div>
         </div>
       </div>
@@ -90,18 +93,21 @@
 <script setup>
 import { ref, onMounted, nextTick } from 'vue'
 import { useDark } from '@vueuse/core'
+import { useRoute } from 'vue-router'
 import { 
   ChatBubbleLeftRightIcon, 
   PaperAirplaneIcon,
   PlusIcon,
   PaperClipIcon,
   DocumentIcon,
-  XMarkIcon
+  XMarkIcon,
+  TrashIcon
 } from '@heroicons/vue/24/outline'
 import ChatMessage from '../components/ChatMessage.vue'
 import { chatAPI } from '../services/api'
 
 const isDark = useDark()
+const route = useRoute()
 const messagesRef = ref(null)
 const inputRef = ref(null)
 const userInput = ref('')
@@ -371,6 +377,34 @@ const loadChatHistory = async () => {
   }
 }
 
+// 删除对话（清聊天记录 + 移除会话列表）
+const deleteChat = async (chatId) => {
+  if (!window.confirm('确定要删除该对话吗？聊天记录将一并删除。')) return
+
+  // 先从前端列表移除
+  const index = chatHistory.value.findIndex(c => c.id === chatId)
+  if (index !== -1) {
+    chatHistory.value.splice(index, 1)
+  }
+
+  // 如果删除的是当前对话，加载第一条记录或开始新对话
+  if (currentChatId.value === chatId) {
+    if (chatHistory.value.length > 0) {
+      await loadChat(chatHistory.value[0].id)
+    } else {
+      startNewChat()
+    }
+  }
+
+  // 调用后端删除接口
+  try {
+    await chatAPI.deleteChat(chatId, 'chat')
+  } catch (error) {
+    console.error('删除对话失败:', error)
+    alert('删除失败，请重试')
+  }
+}
+
 // 开始新对话
 const startNewChat = () => {
   const newChatId = Date.now().toString()
@@ -400,9 +434,17 @@ const removeFile = (index) => {
   }
 }
 
-onMounted(() => {
-  loadChatHistory()
+onMounted(async () => {
+  await loadChatHistory()
   adjustTextareaHeight()
+
+  // 从首页带过来的问题，直接新开一个对话并发送
+  const preset = route.query.q
+  if (preset) {
+    startNewChat()
+    userInput.value = String(preset)
+    await sendMessage()
+  }
 })
 </script>
 
@@ -410,7 +452,7 @@ onMounted(() => {
 .ai-chat {
   position: fixed;  // 修改为固定定位
   top: 64px;       // 导航栏高度
-  left: 0;
+  left: var(--sidebar-width);
   right: 0;
   bottom: 0;
   display: flex;
@@ -470,6 +512,44 @@ onMounted(() => {
           width: 1.25rem;
           height: 1.25rem;
         }
+
+        .title {
+          flex: 1;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .delete-btn {
+          flex-shrink: 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          width: 1.75rem;
+          height: 1.75rem;
+          border: none;
+          border-radius: 6px;
+          background: transparent;
+          color: inherit;
+          opacity: 0;
+          cursor: pointer;
+          transition: all 0.2s;
+
+          .delete-icon {
+            width: 1rem;
+            height: 1rem;
+          }
+
+          &:hover {
+            background: rgba(220, 38, 38, 0.15);
+            color: #dc2626;
+            opacity: 1;
+          }
+        }
+
+        &:hover .delete-btn {
+          opacity: 0.7;
+        }
       }
     }
     
@@ -498,6 +578,82 @@ onMounted(() => {
         .icon {
           width: 1.25rem;
           height: 1.25rem;
+        }
+
+        .title {
+          flex: 1;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .delete-btn {
+          flex-shrink: 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          width: 1.75rem;
+          height: 1.75rem;
+          border: none;
+          border-radius: 6px;
+          background: transparent;
+          color: inherit;
+          opacity: 0;
+          cursor: pointer;
+          transition: all 0.2s;
+
+          .delete-icon {
+            width: 1rem;
+            height: 1rem;
+          }
+
+          &:hover {
+            background: rgba(220, 38, 38, 0.15);
+            color: #dc2626;
+            opacity: 1;
+          }
+        }
+
+        &:hover .delete-btn {
+          opacity: 0.7;
+        }
+
+        .title {
+          flex: 1;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+
+        .delete-btn {
+          flex-shrink: 0;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          width: 1.75rem;
+          height: 1.75rem;
+          border: none;
+          border-radius: 6px;
+          background: transparent;
+          color: inherit;
+          opacity: 0;
+          cursor: pointer;
+          transition: all 0.2s;
+
+          .delete-icon {
+            width: 1rem;
+            height: 1rem;
+          }
+
+          &:hover {
+            background: rgba(220, 38, 38, 0.15);
+            color: #dc2626;
+            opacity: 1;
+          }
+        }
+
+        &:hover .delete-btn {
+          opacity: 0.7;
         }
         
         .title {

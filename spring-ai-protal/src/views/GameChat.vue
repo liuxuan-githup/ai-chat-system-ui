@@ -132,12 +132,13 @@ const startGame = async () => {
   currentRound.value = 0
   forgiveness.value = 0  // 重置原谅值
   
-  // 发送开始游戏请求
+  // 后端已内置面试官人设（GAME_SYSTEM_PROMPT），前端只需发送开始指令。
+  // 该指令作为上下文发送给后端（后端需以此确定岗位），但不在界面显示
   const startPrompt = candidateProfile.value
-    ? `你现在扮演一位严谨但友好的“初级程序员面试官”。目标是通过多轮提问与追问，评估候选人的基础能力（语言基础、数据结构与算法、网络/并发、数据库、工程实践、调试排障、沟通表达）。\n\n规则：\n1) 你每次回复必须先给出面试官的提问/追问与必要的点评（简短、具体）。\n2) 每次回复末尾必须单独输出一行：原谅值: <0-100>  （用于表示候选人当前通过率/面试评分）。注意一定要用“原谅值”这个字段名，便于前端解析。\n3) 评分随候选人回答动态变化；回答清晰、推理正确、能自我纠错则加分；含糊、跑题、错误且不自知则扣分。\n4) 请从第 1 题开始提问。\n\n候选人信息：${candidateProfile.value}`
-    : `你现在扮演一位严谨但友好的“初级程序员面试官”。目标是通过多轮提问与追问，评估候选人的基础能力（语言基础、数据结构与算法、网络/并发、数据库、工程实践、调试排障、沟通表达）。\n\n规则：\n1) 你每次回复必须先给出面试官的提问/追问与必要的点评（简短、具体）。\n2) 每次回复末尾必须单独输出一行：原谅值: <0-100>  （用于表示候选人当前通过率/面试评分）。注意一定要用“原谅值”这个字段名，便于前端解析。\n3) 评分随候选人回答动态变化；回答清晰、推理正确、能自我纠错则加分；含糊、跑题、错误且不自知则扣分。\n4) 请先为候选人随机生成一个合理的背景（年限/技术栈/最近项目），然后从第 1 题开始提问。\n`
+    ? `我想面试${candidateProfile.value}`
+    : `请开始面试`
   
-  await sendMessage(startPrompt)
+  await sendMessage(startPrompt, true)
 }
 
 // 重置游戏
@@ -152,20 +153,22 @@ const resetGame = () => {
   forgiveness.value = 0
 }
 
-// 发送消息
-const sendMessage = async (content) => {
+// 发送消息，hideUser 为 true 时不将消息显示在界面上（仍会发送给后端）
+const sendMessage = async (content = '', hideUser = false) => {
   if (isStreaming.value || (!content && !userInput.value.trim())) return
   
   // 使用传入的 content 或用户输入框的内容
   const messageContent = content || userInput.value.trim()
   
   // 添加用户消息
-  const userMessage = {
-    role: 'user',
-    content: messageContent,
-    timestamp: new Date()
+  if (!hideUser) {
+    const userMessage = {
+      role: 'user',
+      content: messageContent,
+      timestamp: new Date()
+    }
+    currentMessages.value.push(userMessage)
   }
-  currentMessages.value.push(userMessage)
   
   // 清空输入并增加轮次计数
   if (!content) {  // 只有在非传入内容时才清空输入框和计数
@@ -199,8 +202,8 @@ const sendMessage = async (content) => {
         // 累积新内容
         accumulatedContent += decoder.decode(value)
         
-        // 尝试从回复中提取原谅值
-        const forgivenessMatch = accumulatedContent.match(/(?:原谅值|得分|评分|通过率)[:：]\s*(\d+)/i)
+        // 尝试从回复中提取印象分（后端格式：印象分：{当前印象分}/100）
+        const forgivenessMatch = accumulatedContent.match(/(?:印象分|原谅值)[:：]\s*(\d+)/i)
         if (forgivenessMatch) {
           const newForgiveness = parseInt(forgivenessMatch[1])
           if (!isNaN(newForgiveness)) {
@@ -264,7 +267,7 @@ onMounted(() => {
 .game-chat {
   position: fixed;
   top: 64px;
-  left: 0;
+  left: var(--sidebar-width);
   right: 0;
   bottom: 0;
   display: flex;

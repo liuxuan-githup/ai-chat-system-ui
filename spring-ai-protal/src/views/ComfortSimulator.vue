@@ -17,7 +17,7 @@ const isDark = useDark()
 
 <style scoped lang="scss">
 .comfort-simulator {
-  min-height: calc(100vh - 56px);
+  min-height: calc(100vh - var(--navbar-height));
   display: flex;
   align-items: center;
   justify-content: center;
